@@ -152,8 +152,10 @@ with main:
 
     st.markdown("<h3 class='accent'>Three interpretations</h3>", unsafe_allow_html=True)
     if report.model_note and not report.model_note.endswith("model not called"):
-        st.warning(f"{report.model_note[0].upper()}{report.model_note[1:]}. Check the model id and its provider "
-                   "key. Your readings and the checks below are unchanged.")
+        hint = ("Try again, or raise the limit with CPR_LLM_TIMEOUT." if "CallTimeout" in report.model_note
+                else "Check the model id and its provider key.")
+        st.warning(f"{report.model_note[0].upper()}{report.model_note[1:]}. {hint} "
+                   "Your readings and the checks below are unchanged.")
     participants = len({e.participant for e in report.evidence if e.participant})
     share_note = f"synthetic {report.synthetic_share:.0%}"
     st.caption(f"{esc(report.question) or 'No question given'} · {len(report.evidence)} evidence items, "
