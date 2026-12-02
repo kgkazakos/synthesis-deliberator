@@ -18,7 +18,8 @@ if str(_ROOT) not in sys.path:
 from synthesis_deliberator import __version__  # noqa: E402
 from synthesis_deliberator.engine import analyze, settle  # noqa: E402
 from synthesis_deliberator.io import MARK_GLYPH, to_export  # noqa: E402
-from synthesis_deliberator.llm import DEFAULT_MODEL, resolve_model  # noqa: E402  (litellm loads lazily)
+from synthesis_deliberator.llm import (  # noqa: E402  (litellm loads lazily)
+    DEFAULT_EFFORT, DEFAULT_MODEL, EFFORT_ENV, EFFORTS, resolve_effort, resolve_model)
 from synthesis_deliberator.models import (  # noqa: E402
     AI_PARADIGM,
     AI_PARADIGM_RATIONALE,
@@ -38,8 +39,8 @@ EXAMPLES = sorted((_ROOT / "examples").glob("*.json"))
 MODEL_PRESETS = {
     "Anthropic · Claude Opus 5.5 (default)": DEFAULT_MODEL,
     "Anthropic · Claude Sonnet 5.5": "anthropic/claude-sonnet-5-5",
-    "OpenAI · GPT-5.5": "openai/gpt-5.5",
-    "Google · Gemini 3.5 Flash": "gemini/gemini-3.5-flash",
+    "OpenAI · GPT-6.2 Astra": "openai/gpt-6.2-astra",
+    "Google · Gemini 4 Carbon": "gemini/gemini-4-carbon",
     "Local · Ollama llama3.1": "ollama/llama3.1",
     "Other (type a litellm id)": None,
 }
@@ -88,6 +89,13 @@ with st.sidebar:
                            placeholder="provider/model", disabled=not use_ai or MODEL_PRESETS[preset] is not None)
     model = MODEL_PRESETS[preset] or custom.strip() or None
     st.caption(f"Using `{resolve_model(model)}`. Precedence: picker, then CPR_LLM_MODEL, then {DEFAULT_MODEL}.")
+    try:
+        env_effort = resolve_effort(None)
+    except ValueError:
+        env_effort = DEFAULT_EFFORT
+    effort = st.selectbox("Reasoning effort", EFFORTS, index=EFFORTS.index(env_effort), disabled=not use_ai,
+                          help=f"Sent only to reasoning-capable models. Precedence: picker, then {EFFORT_ENV}, "
+                               f"then {DEFAULT_EFFORT}.")
     with st.expander("Rules (the verifier)"):
         for rid, name in RULES.items():
             st.markdown(f"`{rid}` {name}")
@@ -109,11 +117,11 @@ with controls:
 
 
 @st.cache_data(show_spinner=False)
-def deliberated(raw_json: str, t: Thresholds, model_id):
+def deliberated(raw_json: str, t: Thresholds, model_id, effort_level):
     """Cached so a rerun with unchanged inputs does not call the model again."""
     from synthesis_deliberator.llm import enrich
 
-    return enrich(analyze(json.loads(raw_json), t), model=model_id)
+    return enrich(analyze(json.loads(raw_json), t), model=model_id, effort=effort_level)
 
 
 def chip(label: str, color: str) -> str:
@@ -136,12 +144,12 @@ with main:
 
     if use_ai and len(report.interpretations) < 3:
         with st.spinner(f"Deliberating with {resolve_model(model)}..."):
-            report = deliberated(raw, thresholds, model)
+            report = deliberated(raw, thresholds, model, effort)
 
     st.markdown("<h3 class='accent'>Three interpretations</h3>", unsafe_allow_html=True)
-    if report.model_note and report.model_note.startswith("model unavailable"):
-        st.warning(f"{report.model_note.capitalize()}. Check the model id and its provider key. "
-                   "Your readings and the checks below are unchanged.")
+    if report.model_note and not report.model_note.endswith("model not called"):
+        st.warning(f"{report.model_note[0].upper()}{report.model_note[1:]}. Check the model id and its provider "
+                   "key. Your readings and the checks below are unchanged.")
     participants = len({e.participant for e in report.evidence if e.participant})
     share_note = f"synthetic {report.synthetic_share:.0%}"
     st.caption(f"{esc(report.question) or 'No question given'} · {len(report.evidence)} evidence items, "
