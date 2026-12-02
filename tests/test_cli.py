@@ -136,7 +136,7 @@ def test_bad_input_is_a_clean_error(tmp_path):
 def test_run_with_model_down_degrades_visibly(partial, monkeypatch):
     from synthesis_deliberator import llm
 
-    def boom(prompt, model, effort):
+    def boom(prompt, model, effort, t=None):
         raise RuntimeError("down")
 
     monkeypatch.setattr(llm, "_call_model", boom)
@@ -148,7 +148,7 @@ def test_run_with_model_down_degrades_visibly(partial, monkeypatch):
 def test_model_failure_note_goes_to_stderr(partial, monkeypatch):
     from synthesis_deliberator import llm
 
-    def down(p, m, e):
+    def down(p, m, e, t=None):
         raise RuntimeError("backend down")
 
     monkeypatch.setattr(llm, "_call_model", down)
@@ -163,7 +163,7 @@ def test_effort_flag_reaches_the_model(partial, monkeypatch):
 
     seen = {}
 
-    def fake(p, m, e):
+    def fake(p, m, e, t=None):
         seen["effort"] = e
         raise RuntimeError("stop here")
 
@@ -178,3 +178,44 @@ def test_invalid_effort_env_is_a_clear_error(partial, monkeypatch):
     r = invoke("run", partial)
     assert r.exit_code != 0
     assert "CPR_LLM_EFFORT" in r.output + r.stderr
+
+
+def test_timeout_flag_cuts_a_stalled_call(partial, monkeypatch):
+    import time
+
+    import litellm
+
+    def stall(**kwargs):
+        time.sleep(5)
+
+    monkeypatch.delenv("CPR_LLM_TIMEOUT", raising=False)
+    monkeypatch.setattr(litellm, "completion", stall)
+    monkeypatch.setattr(litellm, "supports_reasoning", lambda model: True)
+    t0 = time.monotonic()
+    r = invoke("run", partial, "--model", "p/m", "--timeout", "0.3", "--format", "json")
+    assert time.monotonic() - t0 < 2
+    assert r.exit_code == 0
+    assert "model call failed (p/m): CallTimeout: no reply within 0.3 s" in r.stderr
+    assert "CallTimeout: no reply within 0.3 s" in json.loads(r.stdout)["report"]["model_note"]
+    assert invoke("run", partial, "--timeout", "0").exit_code != 0
+
+
+def test_timeout_flag_reaches_the_model(partial, monkeypatch):
+    from synthesis_deliberator import llm
+
+    seen = {}
+
+    def fake(p, m, e, t=None):
+        seen["timeout"] = t
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(llm, "_call_model", fake)
+    invoke("export", partial, "--timeout", "120")
+    assert seen["timeout"] == 120
+
+
+def test_invalid_timeout_env_is_a_clear_error(partial, monkeypatch):
+    monkeypatch.setenv("CPR_LLM_TIMEOUT", "soon")
+    r = invoke("run", partial)
+    assert r.exit_code != 0
+    assert "CPR_LLM_TIMEOUT" in r.output + r.stderr

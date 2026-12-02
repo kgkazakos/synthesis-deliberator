@@ -17,7 +17,7 @@ def reply(*interps):
 
 def answers(text):
     """A _call_model stand-in that returns `text` as the model's reply."""
-    return lambda p, m, e: (text, USAGE, e)
+    return lambda p, m, e, t=None: (text, USAGE, e)
 
 
 M_A = {"statement": "Setup stalls waiting on IT to approve SSO", "mechanism": "gatekeeping",
@@ -33,6 +33,7 @@ M_C = {"statement": "Pricing page promises a feature setup does not show", "supp
 def no_env(monkeypatch):
     monkeypatch.delenv(llm.MODEL_ENV, raising=False)
     monkeypatch.delenv(llm.EFFORT_ENV, raising=False)
+    monkeypatch.delenv(llm.TIMEOUT_ENV, raising=False)
 
 
 def test_model_precedence(monkeypatch):
@@ -54,7 +55,7 @@ def test_model_writes_all_three_when_none_supplied(monkeypatch):
 def test_model_completes_set_and_never_edits_researcher_readings(monkeypatch):
     seen = {}
 
-    def fake(prompt, model, effort):
+    def fake(prompt, model, effort, t=None):
         seen["prompt"] = prompt
         # A hostile reply: tries to reuse the researcher's id and add extras.
         return reply({**M_A, "id": "I1"}, M_B, M_C), USAGE, effort
@@ -72,7 +73,7 @@ def test_model_completes_set_and_never_edits_researcher_readings(monkeypatch):
 
 
 def test_model_not_called_when_set_complete(monkeypatch):
-    def boom(prompt, model, effort):
+    def boom(prompt, model, effort, t=None):
         raise AssertionError("should not be called")
 
     monkeypatch.setattr(llm, "_call_model", boom)
@@ -103,7 +104,7 @@ def test_prompt_forbids_personas_invention_and_verdicts():
 
 
 def test_model_call_failure_names_the_error_and_equals_no_llm(monkeypatch):
-    def down(p, m, e):
+    def down(p, m, e, t=None):
         raise RuntimeError("backend down")
 
     monkeypatch.setattr(llm, "_call_model", down)
@@ -134,7 +135,7 @@ def test_unusable_reply_is_named_and_otherwise_equals_no_llm(monkeypatch, text):
 
 
 def test_secrets_in_errors_are_redacted(monkeypatch):
-    def leaky(p, m, e):
+    def leaky(p, m, e, t=None):
         raise RuntimeError("bad key sk-ant-abcdefghijklmnop and AIzaSyA1234567890123456789012\nsecond line")
 
     monkeypatch.setattr(llm, "_call_model", leaky)
@@ -210,3 +211,67 @@ def test_refusal_is_named(monkeypatch):
     r = llm.enrich(analyze(doc(interps=[])), model="p/m")
     assert r.model_note == "model returned no content (p/m): declined: reasoning_extraction"
     assert r.interpretations == []
+
+
+# Hard wall-clock limit per model call -------------------------------------------------------
+def slow_litellm(monkeypatch, seconds=5.0):
+    """A litellm.completion that stalls for `seconds`; returns the kwargs it was called with."""
+    import time
+
+    import litellm
+
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        time.sleep(seconds)
+        return {"choices": [{"message": {"content": reply(M_A, M_B, M_C)}}]}
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(litellm, "supports_reasoning", lambda model: True)
+    return calls
+
+
+def test_timeout_precedence_and_validation(monkeypatch):
+    assert llm.resolve_timeout() == llm.DEFAULT_TIMEOUT == 300
+    monkeypatch.setenv(llm.TIMEOUT_ENV, "45")
+    assert llm.resolve_timeout() == 45 and llm.resolve_timeout(10) == 10
+    for bad in ("soon", "0", "-3"):
+        monkeypatch.setenv(llm.TIMEOUT_ENV, bad)
+        with pytest.raises(ValueError, match="CPR_LLM_TIMEOUT"):
+            llm.resolve_timeout()
+    with pytest.raises(ValueError):
+        llm.resolve_timeout(0)
+
+
+def test_stalled_call_is_cut_at_the_wall_clock_and_the_rule_result_stands(monkeypatch):
+    import time
+
+    calls = slow_litellm(monkeypatch, seconds=5.0)
+    base = analyze(doc(interps=good_interps()[:1]))
+    t0 = time.monotonic()
+    r = llm.enrich(base, model="p/m", timeout=0.3)
+    assert time.monotonic() - t0 < 2
+    got, want = r.to_dict(), base.to_dict()
+    assert got.pop("model_note").startswith("model call failed (p/m): CallTimeout: no reply within 0.3 s")
+    want.pop("model_note")
+    assert got == want
+    assert calls[0]["timeout"] == 0.3  # litellm's own read timeout is set too
+
+
+def test_time_limit_works_off_the_main_thread(monkeypatch):
+    # Streamlit runs the script in a worker thread, where signal-based limits cannot work.
+    import threading
+
+    slow_litellm(monkeypatch, seconds=5.0)
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=llm.enrich(analyze(doc(interps=[])), model="p/m", timeout=0.3)))
+    t.start()
+    t.join(3)
+    assert not t.is_alive() and "CallTimeout" in box["r"].model_note
+
+
+def test_default_timeout_reaches_litellm(monkeypatch):
+    calls = fake_litellm(monkeypatch, True, content=reply(M_A, M_B, M_C))
+    llm.enrich(analyze(doc(interps=[])), model="p/m")
+    assert calls[0]["timeout"] == llm.DEFAULT_TIMEOUT

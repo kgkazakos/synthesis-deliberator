@@ -144,7 +144,11 @@ with main:
 
     if use_ai and len(report.interpretations) < 3:
         with st.spinner(f"Deliberating with {resolve_model(model)}..."):
-            report = deliberated(raw, thresholds, model, effort)
+            try:
+                report = deliberated(raw, thresholds, model, effort)
+            except ValueError as exc:  # an invalid CPR_LLM_TIMEOUT
+                st.error(str(exc))
+                st.stop()
 
     st.markdown("<h3 class='accent'>Three interpretations</h3>", unsafe_allow_html=True)
     if report.model_note and not report.model_note.endswith("model not called"):

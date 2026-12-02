@@ -8,6 +8,8 @@ origin "model" and verifies every reading with the same rules. Any confidence, r
 preference the model returns is dropped on parse.
 
 Reasoning effort is set explicitly (default medium) and sent only to reasoning-capable models.
+Every model call has a hard wall-clock limit (default 300 s, --timeout or CPR_LLM_TIMEOUT);
+on timeout the rule-based result stands and the note says so.
 No sampling parameters (temperature, top_p, top_k) are ever sent.
 
 If the call fails or the reply is unusable, the report equals the --no-llm report apart
@@ -22,6 +24,7 @@ import io
 import json
 import os
 import re
+import threading
 from dataclasses import replace
 from typing import Any, Optional
 
@@ -33,6 +36,8 @@ MODEL_ENV = "CPR_LLM_MODEL"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
 EFFORT_ENV = "CPR_LLM_EFFORT"
+DEFAULT_TIMEOUT = 300.0  # seconds of wall-clock time per model call
+TIMEOUT_ENV = "CPR_LLM_TIMEOUT"
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})")
 
 
@@ -48,6 +53,50 @@ def resolve_effort(effort: Optional[str] = None) -> str:
         raise ValueError(f"Unknown reasoning effort {value!r} (from {EFFORT_ENV} or --effort); "
                          f"use one of: {', '.join(EFFORTS)}.")
     return value
+
+
+def resolve_timeout(timeout: Optional[float] = None) -> float:
+    """Wall-clock seconds per model call. Precedence: --timeout, then CPR_LLM_TIMEOUT, then 300."""
+    raw: Any = timeout if timeout is not None else os.environ.get(TIMEOUT_ENV)
+    if raw is None or raw == "":
+        return DEFAULT_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"Timeout must be a number of seconds, got {raw!r} (from {TIMEOUT_ENV} or --timeout).")
+    if value <= 0:
+        raise ValueError(f"Timeout must be more than 0 seconds, got {raw!r} (from {TIMEOUT_ENV} or --timeout).")
+    return value
+
+
+class CallTimeout(TimeoutError):
+    """The model call did not finish within the wall-clock limit."""
+
+
+def _with_deadline(fn, seconds: float):
+    """Run fn() and wait at most `seconds` of wall-clock time for it.
+
+    litellm's own `timeout` bounds each network read, so a connection that stalls while
+    still open can run far past it. This is a real limit: fn runs in a daemon thread and is
+    abandoned when time is up. It works off the main thread too (Streamlit), so no signals.
+    """
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # handed to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, name="cpr-model-call", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise CallTimeout(f"no reply within {seconds:g} s (the time limit; raise it with --timeout "
+                          f"or {TIMEOUT_ENV})")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _reasoning_kwargs(model: str, effort: str) -> dict[str, str]:
@@ -92,13 +141,17 @@ def _silenced():
         yield
 
 
-def _call_model(prompt: str, model: str, effort: str) -> tuple[str, dict[str, int], Optional[str]]:
-    """One model call. Returns (content, usage, effort actually sent). Raises on no content."""
+def _call_model(prompt: str, model: str, effort: str,
+                timeout: Optional[float] = None) -> tuple[str, dict[str, int], Optional[str]]:
+    """One model call. Returns (content, usage, effort actually sent). Raises ModelRefused on no
+    content and CallTimeout when the wall-clock limit passes."""
     import litellm  # lazy: --no-llm paths never import it
 
     extra = _reasoning_kwargs(model, effort)
+    seconds = resolve_timeout(timeout)
     with _silenced():
-        resp = litellm.completion(model=model, messages=[{"role": "user", "content": prompt}], **extra)
+        resp = _with_deadline(lambda: litellm.completion(
+            model=model, messages=[{"role": "user", "content": prompt}], timeout=seconds, **extra), seconds)
     msg = resp["choices"][0]["message"]
     content = msg.get("content") if hasattr(msg, "get") else getattr(msg, "content", None)
     if not content:
@@ -182,7 +235,8 @@ def parse_interpretations(text: str, needed: int, taken: set[str]) -> Optional[l
     return out or None
 
 
-def enrich(report: Report, model: Optional[str] = None, effort: Optional[str] = None) -> Report:
+def enrich(report: Report, model: Optional[str] = None, effort: Optional[str] = None,
+           timeout: Optional[float] = None) -> Report:
     """Return a copy of the report with the model's interpretations appended and verified.
 
     Researcher interpretations, readiness findings and the evidence are carried over
@@ -190,13 +244,14 @@ def enrich(report: Report, model: Optional[str] = None, effort: Optional[str] = 
     """
     model = resolve_model(model)
     effort = resolve_effort(effort)
+    timeout = resolve_timeout(timeout)
     base = copy.deepcopy(report)
     needed = TARGET_COUNT - len(base.interpretations)
     if needed <= 0:
         return replace(base, model_note=f"{len(base.interpretations)} interpretations supplied; "
                                         "model not called")
     try:
-        text, usage, sent = _call_model(build_prompt(base, needed), model, effort)
+        text, usage, sent = _call_model(build_prompt(base, needed), model, effort, timeout)
     except ModelRefused as exc:
         return replace(base, model_note=f"model returned no content ({model}): {_clean(exc)}")
     except Exception as exc:  # never swallowed: the note names the error; the rule-based result stands

@@ -64,6 +64,10 @@ ollama pull llama3.1           # sdl run evidence.json --model ollama/llama3.1  
 
 Reasoning effort is set explicitly, in this order: the `--effort` flag (or the Streamlit effort picker), then the `CPR_LLM_EFFORT` environment variable, then the default `medium`. The levels are `low`, `medium`, `high`, `xhigh` and `max`; litellm translates the level into each provider's own setting, and a provider that does not offer a level returns an error that the note shows. Effort is sent only to models that litellm lists as reasoning-capable, so a local model such as `ollama/llama3.1` gets none. No sampling settings (temperature, top_p, top_k) are sent to any model. The export records the effort sent and the input, output and reasoning tokens used.
 
+Each model call has a hard time limit: `--timeout` (seconds), then `CPR_LLM_TIMEOUT`, then 300.
+It is a wall-clock limit, so a provider connection that stalls while still open is cut too.
+On timeout the rule-based result stands and the note says the call timed out.
+
 ## CLI
 
 ```bash
@@ -71,6 +75,7 @@ sdl run examples/onboarding-dropoff.json                    # model writes three
 sdl run examples/premature.json                             # model completes your two readings to three
 sdl run examples/premature.json --no-llm                    # verifier and prompts only, no model
 sdl run examples/onboarding-dropoff.json --effort high    # more reasoning (default medium)
+sdl run examples/onboarding-dropoff.json --timeout 120    # per-call time limit in seconds (default 300)
 sdl run examples/thin-evidence.json --min-evidence 4        # adjust a threshold
 sdl export examples/onboarding-dropoff.json -o out.json     # versioned JSON (cpr.sdl.export/1)
 sdl matrix out.json                                         # evidence x interpretation matrix only
@@ -78,7 +83,7 @@ sdl settle out.json --choose M2 --rationale "..." -o s.json # record your settle
 sdl paradigm                                                # paradigm + rationale
 ```
 
-`run` and `export` call a model and accept `--model` and `--no-llm`. The model is called only when fewer than three readings are supplied. `matrix`, `settle` and `paradigm` never call a model. `run`, `matrix` and `settle` accept an input file or an export; settle on an export to settle on model readings.
+`run` and `export` call a model and accept `--no-llm`, `--model`, `--effort` and `--timeout`. The model is called only when fewer than three readings are supplied. `matrix`, `settle` and `paradigm` never call a model. `run`, `matrix` and `settle` accept an input file or an export; settle on an export to settle on model readings.
 
 Thresholds, on `run`, `export`, `matrix` and `settle`:
 
