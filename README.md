@@ -68,6 +68,10 @@ Each model call has a hard time limit: `--timeout` (seconds), then `CPR_LLM_TIME
 It is a wall-clock limit, so a provider connection that stalls while still open is cut too.
 On timeout the rule-based result stands and the note says the call timed out.
 
+### Tested models
+
+On 2026-12-03 this tool was run on its main example with `anthropic/claude-opus-5-5`, `gemini/gemini-4-carbon` and `openai/gpt-6.2-astra`, as part of testing across the Frame A tools. Gemini 4 Carbon stalled for 10 to 17 minutes and returned no result on 5 of its 25 runs across those tools, about one in five. The 5-minute time limit (`--timeout`) now cuts such a call, and the rule-based result stands.
+
 ## CLI
 
 ```bash
