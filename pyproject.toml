@@ -22,7 +22,7 @@ classifiers = [
 # even though the deterministic core runs without it.
 dependencies = [
     "click>=8.1",
-    "litellm>=1.40",
+    "litellm>=1.106",
     "pyyaml>=6.0",
 ]
 

@@ -49,7 +49,7 @@ python -m pip install --upgrade pip setuptools wheel
 pip install -e ".[dev,ui]" --no-build-isolation
 ```
 
-The reasoning layer uses `litellm`, a core dependency, so any provider works. If the model is unavailable, or a call fails, the tool shows a "model unavailable" note and the report is exactly the `--no-llm` report.
+The reasoning layer uses `litellm`, a core dependency, so any provider works. If a model call fails or its reply is unusable, the report is exactly the `--no-llm` report plus a note that names the error (for example "model call failed (openai/gpt-6.2-astra): AuthenticationError: ..."). The CLI also prints that note to stderr.
 
 ### Choosing a model
 
@@ -57,10 +57,12 @@ The model is picked in this order: the `--model` flag (or the Streamlit model pi
 
 ```bash
 export ANTHROPIC_API_KEY=...   # sdl run evidence.json --model anthropic/claude-opus-5-5
-export OPENAI_API_KEY=...      # sdl run evidence.json --model openai/gpt-5.5
-export GEMINI_API_KEY=...      # sdl run evidence.json --model gemini/gemini-3.5-flash
+export OPENAI_API_KEY=...      # sdl run evidence.json --model openai/gpt-6.2-astra
+export GEMINI_API_KEY=...      # sdl run evidence.json --model gemini/gemini-4-carbon
 ollama pull llama3.1           # sdl run evidence.json --model ollama/llama3.1   (local, no key)
 ```
+
+Reasoning effort is set explicitly, in this order: the `--effort` flag (or the Streamlit effort picker), then the `CPR_LLM_EFFORT` environment variable, then the default `high`. The levels are `low`, `medium`, `high`, `xhigh` and `max`; litellm translates the level into each provider's own setting, and a provider that does not offer a level returns an error that the note shows. Effort is sent only to models that litellm lists as reasoning-capable, so a local model such as `ollama/llama3.1` gets none. No sampling settings (temperature, top_p, top_k) are sent to any model. The export records the effort sent and the input, output and reasoning tokens used.
 
 ## CLI
 
@@ -68,6 +70,7 @@ ollama pull llama3.1           # sdl run evidence.json --model ollama/llama3.1  
 sdl run examples/onboarding-dropoff.json                    # model writes three readings, engine verifies
 sdl run examples/premature.json                             # model completes your two readings to three
 sdl run examples/premature.json --no-llm                    # verifier and prompts only, no model
+sdl run examples/onboarding-dropoff.json --effort medium    # lower reasoning effort (default high)
 sdl run examples/thin-evidence.json --min-evidence 4        # adjust a threshold
 sdl export examples/onboarding-dropoff.json -o out.json     # versioned JSON (cpr.sdl.export/1)
 sdl matrix out.json                                         # evidence x interpretation matrix only
