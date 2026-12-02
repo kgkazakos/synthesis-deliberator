@@ -148,6 +148,9 @@ class Report:
     # when the model was asked and did not answer. Both None under --no-llm.
     model: Optional[str] = None
     model_note: Optional[str] = None
+    # Reasoning effort actually sent (None when not sent) and token totals across model calls.
+    effort: Optional[str] = None
+    usage: Optional[dict[str, int]] = None
 
     def counts(self) -> dict[str, int]:
         return {s: sum(1 for f in self.findings if f.severity == s) for s in SEVERITIES}
@@ -184,4 +187,6 @@ class Report:
             settlement=Settlement(**d["settlement"]) if d.get("settlement") else None,
             model=d.get("model"),
             model_note=d.get("model_note"),
+            effort=d.get("effort"),
+            usage=d.get("usage"),
         )

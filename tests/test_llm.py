@@ -8,8 +8,16 @@ from synthesis_deliberator.engine import analyze
 from test_engine import doc, good_interps
 
 
+USAGE = {"calls": 1, "input_tokens": 10, "output_tokens": 20, "reasoning_tokens": 5}
+
+
 def reply(*interps):
     return json.dumps({"interpretations": list(interps)})
+
+
+def answers(text):
+    """A _call_model stand-in that returns `text` as the model's reply."""
+    return lambda p, m, e: (text, USAGE, e)
 
 
 M_A = {"statement": "Setup stalls waiting on IT to approve SSO", "mechanism": "gatekeeping",
@@ -24,6 +32,7 @@ M_C = {"statement": "Pricing page promises a feature setup does not show", "supp
 @pytest.fixture(autouse=True)
 def no_env(monkeypatch):
     monkeypatch.delenv(llm.MODEL_ENV, raising=False)
+    monkeypatch.delenv(llm.EFFORT_ENV, raising=False)
 
 
 def test_model_precedence(monkeypatch):
@@ -34,7 +43,7 @@ def test_model_precedence(monkeypatch):
 
 
 def test_model_writes_all_three_when_none_supplied(monkeypatch):
-    monkeypatch.setattr(llm, "_call_model", lambda p, m: reply(M_A, M_B, M_C))
+    monkeypatch.setattr(llm, "_call_model", answers(reply(M_A, M_B, M_C)))
     r = llm.enrich(analyze(doc(interps=[])), model="any/model")
     assert [(i.id, i.origin) for i in r.interpretations] == [("M1", "model"), ("M2", "model"), ("M3", "model")]
     assert r.model == "any/model"
@@ -45,10 +54,10 @@ def test_model_writes_all_three_when_none_supplied(monkeypatch):
 def test_model_completes_set_and_never_edits_researcher_readings(monkeypatch):
     seen = {}
 
-    def fake(prompt, model):
+    def fake(prompt, model, effort):
         seen["prompt"] = prompt
         # A hostile reply: tries to reuse the researcher's id and add extras.
-        return reply({**M_A, "id": "I1"}, M_B, M_C)
+        return reply({**M_A, "id": "I1"}, M_B, M_C), USAGE, effort
 
     monkeypatch.setattr(llm, "_call_model", fake)
     base = analyze(doc(interps=good_interps()[:1]))
@@ -63,7 +72,7 @@ def test_model_completes_set_and_never_edits_researcher_readings(monkeypatch):
 
 
 def test_model_not_called_when_set_complete(monkeypatch):
-    def boom(prompt, model):
+    def boom(prompt, model, effort):
         raise AssertionError("should not be called")
 
     monkeypatch.setattr(llm, "_call_model", boom)
@@ -73,14 +82,14 @@ def test_model_not_called_when_set_complete(monkeypatch):
 
 
 def test_model_confidence_and_rank_dropped(monkeypatch):
-    monkeypatch.setattr(llm, "_call_model", lambda p, m: reply(M_A, M_B, M_C))
+    monkeypatch.setattr(llm, "_call_model", answers(reply(M_A, M_B, M_C)))
     d = repr(llm.enrich(analyze(doc(interps=[])), model="x").to_dict())
     assert "confidence" not in d and "'rank'" not in d
 
 
 def test_model_readings_are_verified_by_engine(monkeypatch):
     bad = {**M_B, "supports": ["E42"]}
-    monkeypatch.setattr(llm, "_call_model", lambda p, m: reply(M_A, bad, M_C))
+    monkeypatch.setattr(llm, "_call_model", answers(reply(M_A, bad, M_C)))
     r = llm.enrich(analyze(doc(interps=[])), model="x")
     assert ("UNANCHORED", "M2") in [(f.rule_id, f.location) for f in r.findings]
     assert {c.interpretation_id: c.status for c in r.checks}["M2"] == "unanchored"
@@ -93,17 +102,111 @@ def test_prompt_forbids_personas_invention_and_verdicts():
         assert phrase in p
 
 
-@pytest.mark.parametrize("failure", [
-    lambda p, m: (_ for _ in ()).throw(RuntimeError("backend down")),
-    lambda p, m: "I cannot help with that.",
-    lambda p, m: '{"interpretations": "nope"}',
-    lambda p, m: reply({"statement": ""}),
-])
-def test_model_failure_equals_no_llm_report_apart_from_note(monkeypatch, failure):
-    monkeypatch.setattr(llm, "_call_model", failure)
+def test_model_call_failure_names_the_error_and_equals_no_llm(monkeypatch):
+    def down(p, m, e):
+        raise RuntimeError("backend down")
+
+    monkeypatch.setattr(llm, "_call_model", down)
     base = analyze(doc(interps=good_interps()[:1]))
     r = llm.enrich(base, model="any/model")
     got, want = r.to_dict(), base.to_dict()
-    assert got.pop("model_note").startswith("model unavailable (any/model)")
+    assert got.pop("model_note") == "model call failed (any/model): RuntimeError: backend down"
     want.pop("model_note")
     assert got == want
+
+
+@pytest.mark.parametrize("text", [
+    "I cannot help with that.",
+    '{"interpretations": "nope"}',
+    reply({"statement": ""}),
+    '{"interpretations": [',
+])
+def test_unusable_reply_is_named_and_otherwise_equals_no_llm(monkeypatch, text):
+    monkeypatch.setattr(llm, "_call_model", answers(text))
+    base = analyze(doc(interps=good_interps()[:1]))
+    r = llm.enrich(base, model="any/model")
+    got, want = r.to_dict(), base.to_dict()
+    assert got.pop("model_note").startswith("model reply unusable (any/model): ")
+    assert got.pop("usage") == USAGE and got.pop("effort") == "high"
+    for k in ("model_note", "usage", "effort"):
+        want.pop(k)
+    assert got == want
+
+
+def test_secrets_in_errors_are_redacted(monkeypatch):
+    def leaky(p, m, e):
+        raise RuntimeError("bad key sk-ant-abcdefghijklmnop and AIzaSyA1234567890123456789012\nsecond line")
+
+    monkeypatch.setattr(llm, "_call_model", leaky)
+    note = llm.enrich(analyze(doc(interps=[])), model="x").model_note
+    assert "sk-ant" not in note and "AIza" not in note and note.count("[redacted]") == 2
+    assert "\n" not in note
+
+
+def test_effort_precedence(monkeypatch):
+    assert llm.resolve_effort() == llm.DEFAULT_EFFORT == "high"
+    monkeypatch.setenv(llm.EFFORT_ENV, "low")
+    assert llm.resolve_effort() == "low"
+    assert llm.resolve_effort("max") == "max"
+    monkeypatch.setenv(llm.EFFORT_ENV, "extreme")
+    with pytest.raises(ValueError, match="CPR_LLM_EFFORT"):
+        llm.resolve_effort()
+
+
+class FakeResp(dict):
+    pass
+
+
+def fake_litellm(monkeypatch, supports, content=None, refusal=None):
+    import litellm
+
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": {"content": content, "refusal": refusal}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 400,
+                          "completion_tokens_details": {"reasoning_tokens": 250}}}
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(litellm, "supports_reasoning", lambda model: supports)
+    return calls
+
+
+@pytest.mark.parametrize("supports, sent", [(True, "medium"), (False, None)])
+def test_effort_sent_only_to_reasoning_models_and_no_sampling_params(monkeypatch, supports, sent):
+    calls = fake_litellm(monkeypatch, supports, content=reply(M_A, M_B, M_C))
+    r = llm.enrich(analyze(doc(interps=[])), model="p/m", effort="medium")
+    (kwargs,) = calls
+    assert kwargs.get("reasoning_effort") == sent
+    assert not {"temperature", "top_p", "top_k"} & set(kwargs)
+    assert kwargs.get("max_tokens", 32000) >= 32000
+    assert r.effort == sent
+
+
+def test_supports_reasoning_error_means_effort_not_sent(monkeypatch):
+    import litellm
+
+    calls = fake_litellm(monkeypatch, True, content=reply(M_A, M_B, M_C))
+    monkeypatch.setattr(litellm, "supports_reasoning", lambda model: (_ for _ in ()).throw(KeyError(model)))
+    llm.enrich(analyze(doc(interps=[])), model="p/m")
+    assert "reasoning_effort" not in calls[0]
+
+
+def test_reasoning_tokens_reach_the_export(monkeypatch):
+    from synthesis_deliberator.io import render_text, report_from_export, to_export
+
+    fake_litellm(monkeypatch, True, content=reply(M_A, M_B, M_C))
+    r = llm.enrich(analyze(doc(interps=[])), model="p/m")
+    exp = to_export(r)
+    assert exp["report"]["effort"] == "high"
+    assert exp["report"]["usage"] == {"calls": 1, "input_tokens": 100, "output_tokens": 400, "reasoning_tokens": 250}
+    assert report_from_export(json.loads(json.dumps(exp))).usage == exp["report"]["usage"]
+    assert "Reasoning effort: high; tokens: input 100, output 400, reasoning 250" in render_text(r)
+
+
+def test_refusal_is_named(monkeypatch):
+    fake_litellm(monkeypatch, True, content=None, refusal="declined: reasoning_extraction")
+    r = llm.enrich(analyze(doc(interps=[])), model="p/m")
+    assert r.model_note == "model returned no content (p/m): declined: reasoning_extraction"
+    assert r.interpretations == []

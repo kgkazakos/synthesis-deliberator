@@ -7,8 +7,11 @@ researcher's readings and never edits them; the engine appends the model's readi
 origin "model" and verifies every reading with the same rules. Any confidence, ranking or
 preference the model returns is dropped on parse.
 
+Reasoning effort is set explicitly (default high) and sent only to reasoning-capable models.
+No sampling parameters (temperature, top_p, top_k) are ever sent.
+
 If the call fails or the reply is unusable, the report equals the --no-llm report apart
-from a visible "model unavailable" note. This module never mutates the report it is given.
+from a visible note that names the error. This module never mutates the report it is given.
 """
 
 from __future__ import annotations
@@ -27,11 +30,56 @@ from .models import TARGET_COUNT, Interpretation, Report
 
 DEFAULT_MODEL = "anthropic/claude-opus-5-5"  # reasoning is the product: default to the strongest reasoner
 MODEL_ENV = "CPR_LLM_MODEL"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "high"
+EFFORT_ENV = "CPR_LLM_EFFORT"
+_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})")
 
 
 def resolve_model(model: Optional[str] = None) -> str:
     """Any litellm-routable id. Precedence: --model, then CPR_LLM_MODEL, then the default."""
     return model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+
+
+def resolve_effort(effort: Optional[str] = None) -> str:
+    """Reasoning effort. Precedence: --effort, then CPR_LLM_EFFORT, then high."""
+    value = effort or os.environ.get(EFFORT_ENV) or DEFAULT_EFFORT
+    if value not in EFFORTS:
+        raise ValueError(f"Unknown reasoning effort {value!r} (from {EFFORT_ENV} or --effort); "
+                         f"use one of: {', '.join(EFFORTS)}.")
+    return value
+
+
+def _reasoning_kwargs(model: str, effort: str) -> dict[str, str]:
+    """Send reasoning_effort only to models litellm knows can reason; litellm maps it per provider."""
+    try:
+        import litellm
+
+        supported = bool(litellm.supports_reasoning(model=model))
+    except Exception:
+        supported = False
+    return {"reasoning_effort": effort} if supported else {}
+
+
+def _clean(text: object) -> str:
+    """One line, at most 300 characters, with anything key-like redacted."""
+    line = " ".join(str(text).split())
+    return _SECRET.sub("[redacted]", line)[:300]
+
+
+class ModelRefused(RuntimeError):
+    """The provider returned no content (a refusal or an empty reply)."""
+
+
+def _usage(resp: Any) -> dict[str, int]:
+    u = resp.get("usage") if hasattr(resp, "get") else getattr(resp, "usage", None)
+    if u is None:
+        return {"calls": 1, "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
+    get = (lambda o, k: o.get(k) if hasattr(o, "get") else getattr(o, k, None))
+    details = get(u, "completion_tokens_details")
+    reasoning = get(details, "reasoning_tokens") if details is not None else None
+    return {"calls": 1, "input_tokens": int(get(u, "prompt_tokens") or 0),
+            "output_tokens": int(get(u, "completion_tokens") or 0), "reasoning_tokens": int(reasoning or 0)}
 
 
 @contextlib.contextmanager
@@ -42,12 +90,19 @@ def _silenced():
         yield
 
 
-def _call_model(prompt: str, model: str) -> str:
+def _call_model(prompt: str, model: str, effort: str) -> tuple[str, dict[str, int], Optional[str]]:
+    """One model call. Returns (content, usage, effort actually sent). Raises on no content."""
     import litellm  # lazy: --no-llm paths never import it
 
+    extra = _reasoning_kwargs(model, effort)
     with _silenced():
-        resp = litellm.completion(model=model, messages=[{"role": "user", "content": prompt}])
-    return resp["choices"][0]["message"]["content"]
+        resp = litellm.completion(model=model, messages=[{"role": "user", "content": prompt}], **extra)
+    msg = resp["choices"][0]["message"]
+    content = msg.get("content") if hasattr(msg, "get") else getattr(msg, "content", None)
+    if not content:
+        refusal = msg.get("refusal") if hasattr(msg, "get") else getattr(msg, "refusal", None)
+        raise ModelRefused(str(refusal or "empty reply"))
+    return content, _usage(resp), extra.get("reasoning_effort")
 
 
 def build_prompt(report: Report, needed: int) -> str:
@@ -125,23 +180,30 @@ def parse_interpretations(text: str, needed: int, taken: set[str]) -> Optional[l
     return out or None
 
 
-def enrich(report: Report, model: Optional[str] = None) -> Report:
+def enrich(report: Report, model: Optional[str] = None, effort: Optional[str] = None) -> Report:
     """Return a copy of the report with the model's interpretations appended and verified.
 
     Researcher interpretations, readiness findings and the evidence are carried over
     unchanged. On any failure the result equals the --no-llm report apart from `model_note`.
     """
     model = resolve_model(model)
+    effort = resolve_effort(effort)
     base = copy.deepcopy(report)
     needed = TARGET_COUNT - len(base.interpretations)
     if needed <= 0:
         return replace(base, model_note=f"{len(base.interpretations)} interpretations supplied; "
                                         "model not called")
     try:
-        taken = {i.id for i in base.interpretations}
-        added = parse_interpretations(_call_model(build_prompt(base, needed), model), needed, taken)
-    except Exception:  # graceful degradation: the rule-based result stands
-        added = None
+        text, usage, sent = _call_model(build_prompt(base, needed), model, effort)
+    except ModelRefused as exc:
+        return replace(base, model_note=f"model returned no content ({model}): {_clean(exc)}")
+    except Exception as exc:  # never swallowed: the note names the error; the rule-based result stands
+        return replace(base, model_note=f"model call failed ({model}): {type(exc).__name__}: {_clean(exc)}")
+    try:
+        added = parse_interpretations(text, needed, {i.id for i in base.interpretations})
+        reason = "no interpretations with a statement"
+    except (ValueError, TypeError, AttributeError) as exc:
+        added, reason = None, f"{type(exc).__name__}: {_clean(exc)}"
     if not added:
-        return replace(base, model_note=f"model unavailable ({model}); showing the --no-llm report")
-    return replace(with_interpretations(base, added), model=model)
+        return replace(base, model_note=f"model reply unusable ({model}): {reason}", effort=sent, usage=usage)
+    return replace(with_interpretations(base, added), model=model, effort=sent, usage=usage)

@@ -77,6 +77,10 @@ def render_text(report: Report) -> str:
     ]
     if report.model:
         out.append(f"Model: {report.model} (model readings are additive and verified by the engine)")
+    if report.effort or report.usage:
+        u = report.usage or {}
+        out.append(f"Reasoning effort: {report.effort or 'not sent'}; tokens: input {u.get('input_tokens', 0)}, "
+                   f"output {u.get('output_tokens', 0)}, reasoning {u.get('reasoning_tokens', 0)}")
     if report.model_note:
         out.append(f"Note: {report.model_note}")
     out += ["", f"Interpretations ({len(origins)}: researcher {origins.count('researcher')}, "
