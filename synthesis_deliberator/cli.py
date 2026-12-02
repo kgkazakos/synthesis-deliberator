@@ -30,7 +30,13 @@ def threshold_options(f):
     return f
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # mirrors llm.EFFORTS; llm stays lazily imported
+
+
 def model_options(f):
+    f = click.option("--effort", type=click.Choice(EFFORTS), default=None,
+                     help="Reasoning effort. Precedence: --effort, CPR_LLM_EFFORT, high. "
+                          "Sent only to reasoning-capable models.")(f)
     f = click.option("--model", default=None,
                      help="litellm model id. Precedence: --model, CPR_LLM_MODEL, anthropic/claude-opus-5-5.")(f)
     f = click.option("--no-llm", is_flag=True, help="Deterministic core only; never calls a model.")(f)
@@ -50,12 +56,17 @@ def _load(path: str, t: Thresholds) -> tuple[Report, bool]:
         raise click.ClickException(f"{path}: {exc}") from exc
 
 
-def _run(path: str, no_llm: bool, model: Optional[str], t: Thresholds) -> Report:
+def _run(path: str, no_llm: bool, model: Optional[str], effort: Optional[str], t: Thresholds) -> Report:
     report, from_export = _load(path, t)
     if not no_llm and not from_export:
         from .llm import enrich
 
-        report = enrich(report, model=model)
+        try:
+            report = enrich(report, model=model, effort=effort)
+        except ValueError as exc:  # an invalid CPR_LLM_EFFORT
+            raise click.ClickException(str(exc)) from exc
+        if report.model_note:
+            click.echo(f"Note: {report.model_note}", err=True)
     return report
 
 
@@ -79,12 +90,12 @@ def main() -> None:
 @model_options
 @threshold_options
 @click.option("--format", "fmt", type=click.Choice(["text", "json"]), default="text")
-def run(path, no_llm, model, min_evidence, dominance, overlap_support, overlap_statement, fmt) -> None:
+def run(path, no_llm, model, effort, min_evidence, dominance, overlap_support, overlap_statement, fmt) -> None:
     """Three interpretations of the evidence, each verified against it.
 
     PATH is an input file, or an export (re-rendered; the model is not called again).
     """
-    report = _run(path, no_llm, model, Thresholds(min_evidence, dominance, overlap_support, overlap_statement))
+    report = _run(path, no_llm, model, effort, Thresholds(min_evidence, dominance, overlap_support, overlap_statement))
     if fmt == "json":
         click.echo(json.dumps(to_export(report), indent=2))
     else:
@@ -96,10 +107,10 @@ def run(path, no_llm, model, min_evidence, dominance, overlap_support, overlap_s
 @click.option("-o", "--output", type=click.Path(dir_okay=False), default=None)
 @model_options
 @threshold_options
-def export(path, output, no_llm, model, min_evidence, dominance, overlap_support, overlap_statement) -> None:
+def export(path, output, no_llm, model, effort, min_evidence, dominance, overlap_support, overlap_statement) -> None:
     """Write the versioned JSON export."""
     t = Thresholds(min_evidence, dominance, overlap_support, overlap_statement)
-    _write(to_export(_run(path, no_llm, model, t)), output)
+    _write(to_export(_run(path, no_llm, model, effort, t)), output)
 
 
 @main.command()

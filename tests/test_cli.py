@@ -136,10 +136,45 @@ def test_bad_input_is_a_clean_error(tmp_path):
 def test_run_with_model_down_degrades_visibly(partial, monkeypatch):
     from synthesis_deliberator import llm
 
-    def boom(prompt, model):
+    def boom(prompt, model, effort):
         raise RuntimeError("down")
 
     monkeypatch.setattr(llm, "_call_model", boom)
     r = invoke("run", partial, "--model", "any/model")
     assert r.exit_code == 0
-    assert "model unavailable (any/model)" in r.output
+    assert "model call failed (any/model): RuntimeError: down" in r.output
+
+
+def test_model_failure_note_goes_to_stderr(partial, monkeypatch):
+    from synthesis_deliberator import llm
+
+    def down(p, m, e):
+        raise RuntimeError("backend down")
+
+    monkeypatch.setattr(llm, "_call_model", down)
+    r = invoke("run", partial, "--model", "p/m", "--format", "json")
+    assert r.exit_code == 0
+    assert "model call failed (p/m): RuntimeError: backend down" in r.stderr
+    assert json.loads(r.stdout)["report"]["model_note"].startswith("model call failed")
+
+
+def test_effort_flag_reaches_the_model(partial, monkeypatch):
+    from synthesis_deliberator import llm
+
+    seen = {}
+
+    def fake(p, m, e):
+        seen["effort"] = e
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(llm, "_call_model", fake)
+    invoke("run", partial, "--effort", "low")
+    assert seen["effort"] == "low"
+    assert invoke("run", partial, "--effort", "huge").exit_code != 0
+
+
+def test_invalid_effort_env_is_a_clear_error(partial, monkeypatch):
+    monkeypatch.setenv("CPR_LLM_EFFORT", "huge")
+    r = invoke("run", partial)
+    assert r.exit_code != 0
+    assert "CPR_LLM_EFFORT" in r.output + r.stderr
