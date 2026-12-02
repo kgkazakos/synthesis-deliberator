@@ -35,7 +35,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")  # mirrors llm.EFFORTS; llm 
 
 def model_options(f):
     f = click.option("--effort", type=click.Choice(EFFORTS), default=None,
-                     help="Reasoning effort. Precedence: --effort, CPR_LLM_EFFORT, high. "
+                     help="Reasoning effort. Precedence: --effort, CPR_LLM_EFFORT, medium. "
                           "Sent only to reasoning-capable models.")(f)
     f = click.option("--model", default=None,
                      help="litellm model id. Precedence: --model, CPR_LLM_MODEL, anthropic/claude-opus-5-5.")(f)

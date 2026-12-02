@@ -127,7 +127,7 @@ def test_unusable_reply_is_named_and_otherwise_equals_no_llm(monkeypatch, text):
     r = llm.enrich(base, model="any/model")
     got, want = r.to_dict(), base.to_dict()
     assert got.pop("model_note").startswith("model reply unusable (any/model): ")
-    assert got.pop("usage") == USAGE and got.pop("effort") == "high"
+    assert got.pop("usage") == USAGE and got.pop("effort") == "medium"
     for k in ("model_note", "usage", "effort"):
         want.pop(k)
     assert got == want
@@ -144,7 +144,7 @@ def test_secrets_in_errors_are_redacted(monkeypatch):
 
 
 def test_effort_precedence(monkeypatch):
-    assert llm.resolve_effort() == llm.DEFAULT_EFFORT == "high"
+    assert llm.resolve_effort() == llm.DEFAULT_EFFORT == "medium"
     monkeypatch.setenv(llm.EFFORT_ENV, "low")
     assert llm.resolve_effort() == "low"
     assert llm.resolve_effort("max") == "max"
@@ -199,10 +199,10 @@ def test_reasoning_tokens_reach_the_export(monkeypatch):
     fake_litellm(monkeypatch, True, content=reply(M_A, M_B, M_C))
     r = llm.enrich(analyze(doc(interps=[])), model="p/m")
     exp = to_export(r)
-    assert exp["report"]["effort"] == "high"
+    assert exp["report"]["effort"] == "medium"
     assert exp["report"]["usage"] == {"calls": 1, "input_tokens": 100, "output_tokens": 400, "reasoning_tokens": 250}
     assert report_from_export(json.loads(json.dumps(exp))).usage == exp["report"]["usage"]
-    assert "Reasoning effort: high; tokens: input 100, output 400, reasoning 250" in render_text(r)
+    assert "Reasoning effort: medium; tokens: input 100, output 400, reasoning 250" in render_text(r)
 
 
 def test_refusal_is_named(monkeypatch):

@@ -7,7 +7,7 @@ researcher's readings and never edits them; the engine appends the model's readi
 origin "model" and verifies every reading with the same rules. Any confidence, ranking or
 preference the model returns is dropped on parse.
 
-Reasoning effort is set explicitly (default high) and sent only to reasoning-capable models.
+Reasoning effort is set explicitly (default medium) and sent only to reasoning-capable models.
 No sampling parameters (temperature, top_p, top_k) are ever sent.
 
 If the call fails or the reply is unusable, the report equals the --no-llm report apart
@@ -31,7 +31,7 @@ from .models import TARGET_COUNT, Interpretation, Report
 DEFAULT_MODEL = "anthropic/claude-opus-5-5"  # reasoning is the product: default to the strongest reasoner
 MODEL_ENV = "CPR_LLM_MODEL"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_EFFORT = "high"
+DEFAULT_EFFORT = "medium"
 EFFORT_ENV = "CPR_LLM_EFFORT"
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})")
 
@@ -42,7 +42,7 @@ def resolve_model(model: Optional[str] = None) -> str:
 
 
 def resolve_effort(effort: Optional[str] = None) -> str:
-    """Reasoning effort. Precedence: --effort, then CPR_LLM_EFFORT, then high."""
+    """Reasoning effort. Precedence: --effort, then CPR_LLM_EFFORT, then medium."""
     value = effort or os.environ.get(EFFORT_ENV) or DEFAULT_EFFORT
     if value not in EFFORTS:
         raise ValueError(f"Unknown reasoning effort {value!r} (from {EFFORT_ENV} or --effort); "
@@ -64,9 +64,9 @@ def _reasoning_kwargs(model: str, effort: str) -> dict[str, str]:
 
 
 def _clean(text: object) -> str:
-    """One line, at most 300 characters, with anything key-like redacted."""
+    """One line, at most 1000 characters, with anything key-like redacted."""
     line = " ".join(str(text).split())
-    return _SECRET.sub("[redacted]", line)[:300]
+    return _SECRET.sub("[redacted]", line)[:1000]
 
 
 class ModelRefused(RuntimeError):
