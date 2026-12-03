@@ -70,7 +70,17 @@ On timeout the rule-based result stands and the note says the call timed out.
 
 ### Tested models
 
-On 2026-12-03 this tool was run on its main example with `anthropic/claude-opus-5-5`, `gemini/gemini-4-carbon` and `openai/gpt-6.2-astra`, as part of testing across the Frame A tools. Gemini 4 Carbon stalled for 10 to 17 minutes and returned no result on 5 of its 25 runs across those tools, about one in five. The 5-minute time limit (`--timeout`) now cuts such a call, and the rule-based result stands.
+On 2026-12-03 the ship check ran this tool once per provider with `run examples/onboarding-dropoff.json` at the default effort (medium):
+
+| Model | Effort | Completed | Reasoning tokens | Output tokens | Cost | Time |
+|---|---|---|---|---|---|---|
+| `anthropic/claude-opus-5-5` | medium | yes | 764 | 2027 | $0.044 | 22 s |
+| `gemini/gemini-4-carbon` | medium | yes | 1376 | 2207 | $0.047 | 44 s |
+| `openai/gpt-6.2-astra` | medium | yes | 0 | 626 | $0.030 | 21 s |
+
+GPT-6.2 Astra reported 0 reasoning tokens at medium in this check and still completed.
+
+In wider testing the same day, this tool was run on its main example with `anthropic/claude-opus-5-5`, `gemini/gemini-4-carbon` and `openai/gpt-6.2-astra`, as part of testing across the Frame A tools. Gemini 4 Carbon stalled for 10 to 17 minutes and returned no result on 5 of its 25 runs across those tools, about one in five. The 5-minute time limit (`--timeout`) now cuts such a call, and the rule-based result stands.
 
 ## CLI
 
